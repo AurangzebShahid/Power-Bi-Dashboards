@@ -1,0 +1,166 @@
+# The following code to create a dataframe and remove duplicated rows is always executed and acts as a preamble for your script: 
+
+# dataset = pandas.DataFrame(CLUST_NUM, DIST_NAME, BASELINE, TRANSITION, INTERVENTION)
+# dataset = dataset.drop_duplicates()
+
+# Paste or type your script code here:
+import traceback
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.dates as mdates
+from matplotlib.patches import Patch
+import matplotlib.transforms as mtransforms
+
+# ---------------- Settings ----------------
+CONTROL_CLUSTERS = {4, 6, 8, 10}             # trial design: these clusters never transition
+AXIS_END = pd.Timestamp('2027-12-31')        # planning horizon shown on the axis
+MIN_LABEL_WEEKS = 3                          # shorter bars get no week label
+COLORS = {
+    'Baseline':     '#2a78d6',
+    'Transition':   '#eb6834',
+    'Intervention': '#1baf7a',
+    'Control':      '#8a8a8a',
+}
+FADED_ALPHA = 0.22
+TODAY = pd.Timestamp.today().normalize()
+
+
+def parse_date(s):
+    """Accepts real dates, '19jan2026', '2026-01-19' or '2026-01-19T00:00:00...'."""
+    if pd.api.types.is_datetime64_any_dtype(s):
+        return s
+    s = s.astype(str).str.strip()
+    s = s.where(~s.isin(['', 'nan', 'NaN', 'NaT', 'None']))
+    out = pd.to_datetime(s, format='%d%b%Y', errors='coerce')                 # 19jan2026
+    out = out.fillna(pd.to_datetime(s.str[:10], format='%Y-%m-%d', errors='coerce'))  # ISO
+    out = out.fillna(pd.to_datetime(s.str[:10], format='%m/%d/%Y', errors='coerce'))  # 1/19/2026
+    return out
+
+
+def build_chart():
+    df = dataset.copy()
+    df.columns = [c.split('.')[-1] for c in df.columns]
+    if 'DIST_NAME_LABEL' not in df.columns and 'DIST_NAME' in df.columns:
+        df = df.rename(columns={'DIST_NAME': 'DIST_NAME_LABEL'})
+    df = df[df['DIST_NAME_LABEL'].fillna('').astype(str).str.strip() != ''].copy()
+
+    for c in ['BASELINE', 'TRANSITION', 'INTERVENTION']:
+        df[c] = parse_date(df[c])
+
+    df['CLUST_NUM'] = pd.to_numeric(df['CLUST_NUM'], errors='coerce')
+    df['ARM'] = np.where(df['CLUST_NUM'].isin(CONTROL_CLUSTERS), 'Control arm', 'Intervention arm')
+    df = df.drop_duplicates(subset=['DIST_NAME_LABEL'])
+
+    if df['BASELINE'].isna().all():
+        raise ValueError('No baseline dates could be read. Sample values: '
+                         + repr(dataset.iloc[:3].to_dict('records')))
+
+    def phases(r):
+        base, trans, interv = r['BASELINE'], r['TRANSITION'], r['INTERVENTION']
+        if r['ARM'] == 'Control arm':
+            return [('Control', base, pd.NaT)]
+        base_end = trans if pd.notna(trans) else interv
+        out = [('Baseline', base, base_end)]
+        if pd.notna(trans):
+            out.append(('Transition', trans, interv))
+        if pd.notna(interv):
+            out.append(('Intervention', interv, pd.NaT))
+        return out
+
+    # Layout: arm headers + district rows
+    rows, headers, y = [], [], 0.0
+    for arm in ['Intervention arm', 'Control arm']:
+        sub = df[df['ARM'] == arm].sort_values(['BASELINE', 'DIST_NAME_LABEL'])
+        if sub.empty:
+            continue
+        headers.append((y, f'{arm} ({len(sub)})'))
+        y += 1
+        for _, r in sub.iterrows():
+            rows.append((y, r))
+            y += 1
+        y += 0.5
+
+    axis_start = df['BASELINE'].min() - pd.Timedelta(days=45)
+
+    fig, ax = plt.subplots(figsize=(11, 0.45 * y + 1.8))
+
+    def bar(yy, start, end, color, alpha=1.0):
+        left = mdates.date2num(start)
+        ax.barh(yy, mdates.date2num(end) - left, left=left, height=0.55,
+                color=color, alpha=alpha, edgecolor='none')
+
+    def draw_phase(yy, phase, start, end):
+        if pd.isna(start):
+            return
+        color = COLORS[phase]
+        plan_end = AXIS_END if pd.isna(end) else end
+        if plan_end <= start:
+            return
+        solid_end = min(plan_end, TODAY)
+        if solid_end > start:
+            bar(yy, start, solid_end, color)
+            weeks = (solid_end - start).days / 7
+            if weeks >= MIN_LABEL_WEEKS:
+                mid = (mdates.date2num(start) + mdates.date2num(solid_end)) / 2
+                ax.text(mid, yy, f'{weeks:.0f}w', ha='center', va='center',
+                        fontsize=8, color='white', fontweight='bold')
+        faded_start = max(start, TODAY)
+        if plan_end > faded_start:
+            bar(yy, faded_start, plan_end, color, alpha=FADED_ALPHA)
+
+    for yy, r in rows:
+        for phase, start, end in phases(r):
+            draw_phase(yy, phase, start, end)
+        if pd.notna(r['BASELINE']):
+            ax.text(mdates.date2num(r['BASELINE']) - 4, yy, r['BASELINE'].strftime('%d %b'),
+                    ha='right', va='center', fontsize=7.5, color='#6b6b6b')
+
+    ytrans = ax.get_yaxis_transform()
+    for yy, text in headers:
+        ax.text(-0.01, yy, text, transform=ytrans, ha='right', va='center',
+                fontsize=9.5, fontweight='bold', color='#333333')
+        ax.axhline(yy + 0.5, color='#e2e2e2', linewidth=0.8)
+
+    ax.set_yticks([yy for yy, _ in rows])
+    ax.set_yticklabels([r['DIST_NAME_LABEL'] for _, r in rows], fontsize=9)
+    ax.tick_params(axis='y', length=0)
+    ax.set_ylim(y - 0.4, -0.8)
+
+    ax.set_xlim(mdates.date2num(axis_start), mdates.date2num(AXIS_END))
+    ax.xaxis.set_major_locator(mdates.MonthLocator(bymonth=[1, 4, 7, 10]))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter('%b\n%Y'))
+    ax.xaxis.set_minor_locator(mdates.MonthLocator())
+    ax.grid(axis='x', which='major', color='#e6e6e6', linewidth=0.8)
+    ax.grid(axis='x', which='minor', color='#f3f3f3', linewidth=0.5)
+    ax.set_axisbelow(True)
+    ax.tick_params(axis='x', labelsize=8.5, colors='#555555')
+    for side in ['top', 'right', 'left']:
+        ax.spines[side].set_visible(False)
+    ax.spines['bottom'].set_color('#bbbbbb')
+
+    xtrans = mtransforms.blended_transform_factory(ax.transData, ax.transAxes)
+    ax.axvline(mdates.date2num(TODAY), color='#555555', linestyle='--', linewidth=1)
+    ax.text(mdates.date2num(TODAY), 1.01, 'Today (' + TODAY.strftime('%d %b %Y') + ')',
+            transform=xtrans, ha='center', va='bottom', fontsize=8.5, color='#555555')
+
+    ax.set_title('Project Timeline by District', loc='left', fontsize=13,
+                 fontweight='bold', pad=22)
+
+    handles = [Patch(color=c, label=p) for p, c in COLORS.items()]
+    handles.append(Patch(color='#8a8a8a', alpha=FADED_ALPHA, label='Ongoing / planned (after today)'))
+    fig.legend(handles=handles, loc='lower center', ncol=len(handles), frameon=False, fontsize=8.5)
+    fig.tight_layout(rect=[0, 0.06, 1, 1])
+
+
+try:
+    build_chart()
+except Exception:
+    # Show the error on the visual instead of Power BI's generic failure message
+    plt.close('all')
+    fig = plt.figure(figsize=(11, 6))
+    fig.text(0.01, 0.98, 'Script error:\n\n' + traceback.format_exc()[-2500:] +
+             '\n\nColumns received: ' + ', '.join(map(str, dataset.columns)),
+             va='top', ha='left', fontsize=8, family='monospace', wrap=True)
+
+plt.show()
