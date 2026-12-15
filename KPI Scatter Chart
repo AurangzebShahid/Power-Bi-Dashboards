@@ -1,0 +1,133 @@
+# Power BI Python visual: ONE chart of ACS coverage vs potentially not indicated ACS use.
+# Baseline and Transition are shown for the whole period (cumulative). Intervention is shown for the CURRENT MONTH only.
+#
+# Fields to drag into the visual's "Values" well (all with Don't summarize):
+#   TRIAL_PERIOD_LABEL     (or TRIAL_PERIOD)   Baseline / Transition / Intervention
+#   YYYYMM                                    month, e.g. 2026m10
+#   EPT_LIVEBORN_TOTAL     measure            live early preterm births
+#   COVERAGE_TOTAL         measure            of those, with ACS
+#   SAFETY1_TOTAL          measure            women with ACS in the NOC
+#   SAFETY1_UNSAFE_TOTAL   measure            of those, potentially not indicated
+#   DIST_NAME_LABEL        OPTIONAL. Leave it out to pool whatever your cluster slicer selects into one line.
+#                          Add it to get one line per selected cluster.
+# "Current month" = the latest month that is in the data after your slicers, so a month slicer picks it for you.
+# Power BI hands the data to this script as the pandas DataFrame `dataset`.
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+
+# ---- settings: for each period, "cumulative" (whole period) or "month" (latest month only) --------------------
+MODE = {1: "cumulative", 2: "cumulative", 3: "month"}
+
+# ---- 1. tidy the incoming data -------------------------------------------------
+df = dataset.copy()
+df.columns = [str(c).split("[")[-1].replace("]", "").strip() for c in df.columns]   # drop any table prefix
+
+def pick(*names, required=True):
+    for name in names:
+        for c in df.columns:
+            if c.upper() == name.upper():
+                return c
+    if required:
+        raise KeyError(" or ".join(names) + " is missing from the visual's Values well")
+    return None
+
+col_clust = pick("DIST_NAME", "DIST_NAME_LABEL", required=False)
+col_per   = pick("TRIAL_PERIOD", "TRIAL_PERIOD_LABEL")
+col_month = pick("YYYYMM")
+col_den   = pick("EPT_LIVEBORN_TOTAL")
+col_cov   = pick("COVERAGE_TOTAL")
+col_s1    = pick("SAFETY1_TOTAL")
+col_u     = pick("SAFETY1_UNSAFE_TOTAL")
+
+if col_clust is None:
+    df["_all"] = "Selected clusters"
+    col_clust = "_all"
+
+LABEL2NUM = {"baseline": 1, "transition": 2, "intervention": 3}
+df["per"] = df[col_per].map(lambda v: LABEL2NUM.get(str(v).strip().lower(), pd.to_numeric(v, errors="coerce")))
+
+def month_key(v):                                    # "2026m10" or 202610 -> 202610
+    s = str(v).strip().lower().replace("m", "")
+    s = s.replace("-", "")
+    try:
+        return int(s[:4]) * 100 + int(s[4:])
+    except ValueError:
+        return np.nan
+df["mk"] = df[col_month].map(month_key)
+
+for new, old in (("den", col_den), ("cov", col_cov), ("s1", col_s1), ("u", col_u)):
+    df[new] = pd.to_numeric(df[old], errors="coerce").fillna(0)    # blank measure = 0 births
+df = df.dropna(subset=["per", "mk"])
+df = df[df["per"].isin([1, 2, 3])]
+
+# ---- 2. one point per cluster and period ---------------------------------------
+points = []                                          # (cluster, period, misuse, coverage, n, month label or "")
+for name, g in df.groupby(col_clust, sort=True):
+    for p in (1, 2, 3):
+        gp = g[g["per"] == p]
+        if gp.empty:
+            continue
+        label = ""
+        if MODE[p] == "month":
+            latest = gp["mk"].max()
+            gp = gp[gp["mk"] == latest]
+            label = "%02d/%02d" % (int(latest) % 100, (int(latest) // 100) % 100)
+        den, cov, s1, u = gp["den"].sum(), gp["cov"].sum(), gp["s1"].sum(), gp["u"].sum()
+        if den <= 0 or s1 <= 0:
+            continue                                  # nothing to plot for this period
+        points.append((name, p, u / s1, cov / den, int(den), label))
+pts = pd.DataFrame(points, columns=["cluster", "per", "mis", "cov", "n", "month"])
+
+# ---- 3. look -------------------------------------------------------------------
+RED, YELLOW, GREEN = "#F0562A", "#FBE51F", "#A6BF52"
+PCOL  = {1: "#5AB3F2", 2: "#3F7FB5", 3: "#14284B"}
+PTXT  = {1: "#0B2236", 2: "#FFFFFF", 3: "#FFFFFF"}
+PLET  = {1: "B", 2: "T", 3: "I"}
+PNAME = {p: {1: "Baseline", 2: "Transition", 3: "Intervention"}[p] + (" (current month)" if MODE[p] == "month" else " (cumulative)") for p in (1, 2, 3)}
+
+fig, ax = plt.subplots(figsize=(6.4, 6.6))
+fig.patch.set_facecolor("white")
+
+# zones (the horizontal axis is reversed: 100% on the left, 0% on the right)
+ax.add_patch(Rectangle((0, 0),  1,  1,  color=RED,    zorder=0))
+ax.add_patch(Rectangle((0, .4), .5, .6, color=YELLOW, zorder=0))
+ax.add_patch(Rectangle((0, .7), .3, .3, color=GREEN,  zorder=0))
+for g in np.arange(0, 1.0001, .1):
+    ax.axvline(g, color="white", lw=.8, alpha=.8, zorder=1)
+    ax.axhline(g, color="white", lw=.8, alpha=.8, zorder=1)
+
+ax.set_xlim(1, 0)
+ax.set_ylim(0, 1)
+ax.set_xticks([1, .5, .3, 0]); ax.set_xticklabels(["100%", "50%", "30%", "0%"], fontsize=10)
+ax.set_yticks([0, .4, .7, 1]); ax.set_yticklabels(["0%", "40%", "70%", "100%"], fontsize=10)
+for s in ax.spines.values(): s.set_visible(False)
+ax.tick_params(length=0)
+ax.set_xlabel("Potentially not indicated ACS use", fontsize=11)
+ax.set_ylabel("ACS coverage", fontsize=11)
+ax.set_box_aspect(1)
+
+clusters = list(pts["cluster"].drop_duplicates())
+for name in clusters:
+    d = pts[pts["cluster"] == name].sort_values("per")
+    ax.plot(d["mis"], d["cov"], color="black", lw=2.5, zorder=3, solid_capstyle="round")
+    for _, r in d.iterrows():
+        p = int(r["per"])
+        ax.scatter(r["mis"], r["cov"], s=620, color=PCOL[p], edgecolor="black", linewidth=1.4, zorder=4)
+        ax.text(r["mis"], r["cov"], PLET[p], ha="center", va="center", fontsize=10, fontweight="bold", color=PTXT[p], zorder=5)
+        txt = ("%s  " % r["month"] if r["month"] else "") + "n=%d" % r["n"]
+        ax.text(r["mis"], r["cov"] - .06, txt, ha="center", va="top", fontsize=8,
+                color="black", style="italic" if r["n"] < 10 else "normal", zorder=5)
+    if len(clusters) > 1:                                   # name each line at its last point
+        last = d.iloc[-1]
+        ax.text(last["mis"], last["cov"] + .06, str(name), ha="center", va="bottom", fontsize=8.5, fontweight="bold", color="black", zorder=5)
+
+# ---- 4. legend and title -------------------------------------------------------
+title = str(clusters[0]) if len(clusters) == 1 else "Selected clusters"
+ax.set_title("Coverage and not indicated use: " + title, fontsize=11, fontweight="bold", loc="left", x=-0.12)
+handles = [plt.Line2D([], [], marker="o", ls="", markersize=11, markerfacecolor=PCOL[p], markeredgecolor="black", label=PNAME[p]) for p in (1, 2, 3)]
+fig.legend(handles=handles, loc="lower center", ncol=1, frameon=False, fontsize=9)
+fig.tight_layout(rect=[0, 0.11, 1, 1])
+plt.show()
