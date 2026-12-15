@@ -24,11 +24,12 @@ The dashboard gives the data management team a weekly view of whether data colle
 ** Trial Timeline
 ![Timeline](https://github.com/AurangzebShahid/Power-Bi-Dashboards/blob/main/Screenshots/Timeline.png)
 
-
+** ACS Coverage
+![Timeline](https://github.com/AurangzebShahid/Power-Bi-Dashboards/blob/main/Screenshots/ACS%20Coverage.png).
 ** Geography
 ![Location](https://github.com/AurangzebShahid/Power-Bi-Dashboards/blob/main/Screenshots/Geography.png)
 
-** Geography
+** Deliveries
 ![Total Deiveries](https://github.com/AurangzebShahid/Power-Bi-Dashboards/blob/main/Screenshots/Total%20Deliveries.png)
 
 
